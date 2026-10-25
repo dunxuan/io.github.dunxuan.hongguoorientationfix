@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">红果横屏翻转修复</string>
+    <string name="module_description">修复红果免费短剧横屏播放时锁定单一横屏方向、无法随设备自动左右翻转的问题（HONGGUO Orientation Fix）</string>
+</resources>
