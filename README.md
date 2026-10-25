@@ -75,4 +75,5 @@ listener: device top-left -> LANDSCAPE(0) cur=...             ← 转回向左
 ## 发布
 
 - 模块仓库：https://github.com/Xposed-Modules-Repo/io.github.dunxuan.hongguoorientationfix
-- 本仓库即源码，License：Apache-2.0（沿用 libxposed/example 模板许可）
+- 源码仓库：https://github.com/dunxuan/io.github.dunxuan.hongguoorientationfix
+- License：Apache-2.0（沿用 libxposed/example 模板许可）
