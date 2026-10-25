@@ -22,6 +22,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Hongguo Orientation Fix"
+rootProject.name = "HongguoFlip"
 
 include(":app")

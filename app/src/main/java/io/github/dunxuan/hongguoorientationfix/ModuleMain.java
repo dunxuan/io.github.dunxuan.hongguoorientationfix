@@ -17,7 +17,8 @@ import java.util.WeakHashMap;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * 红果免费短剧（com.phoenix.read）横屏翻转修复。
+ * 红果要翻转（HONGGUO Flip）—— 修复红果免费短剧（com.phoenix.read）横屏播放
+ * 锁定单一横屏方向、无法随设备自动左右翻转的问题。
  *
  * <p>根因（真机 LSPosed + 系统日志实锤）：系统"自动旋转"锁定（USER_ROTATION_LOCKED）时，
  * Android 对 SENSOR_LANDSCAPE / USER_* 等"传感器类"方向模式一律不启用旋转传感器监听，
@@ -31,13 +32,13 @@ import io.github.libxposed.api.XposedModule;
  *       LANDSCAPE(0) / REVERSE_LANDSCAPE(8) —— 固定方向请求不受旋转锁限制；</li>
  *   <li>横屏页内放行固定横屏请求（由监听器管理），其余位置的 0/8
  *       改写为 SENSOR_LANDSCAPE(6)；</li>
- *   <li>全量调用追踪日志（tag: HongguoOrientationFix），便于诊断。</li>
+ *   <li>全量调用追踪日志（tag: HongguoFlip），便于诊断。</li>
  * </ol>
  *
- * <p>诊断：{@code adb logcat -s HongguoOrientationFix}
+ * <p>诊断：{@code adb logcat -s HongguoFlip}
  */
 public class ModuleMain extends XposedModule {
-    static final String TAG = "HongguoOrientationFix";
+    static final String TAG = "HongguoFlip";
 
     private static final String TARGET = "com.phoenix.read";
     private static final String SDK_OPERATOR =
