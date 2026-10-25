@@ -5,8 +5,6 @@ import android.content.pm.ActivityInfo;
 import android.util.Log;
 import android.view.OrientationEventListener;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
@@ -59,7 +57,7 @@ public class ModuleMain extends XposedModule {
     // ------------------------------------------------------------------
 
     @Override
-    public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
+    public void onModuleLoaded(ModuleLoadedParam param) {
         String fw;
         try {
             fw = "framework=" + getFrameworkName() + "/" + getFrameworkVersion()
@@ -77,8 +75,7 @@ public class ModuleMain extends XposedModule {
     }
 
     @Override
-    @RequiresApi(29)
-    public void onPackageLoaded(@NonNull PackageLoadedParam param) {
+    public void onPackageLoaded(PackageLoadedParam param) {
         if (!param.isFirstPackage() || !TARGET.equals(param.getPackageName())) {
             return;
         }
@@ -89,7 +86,7 @@ public class ModuleMain extends XposedModule {
     }
 
     @Override
-    public void onPackageReady(@NonNull PackageReadyParam param) {
+    public void onPackageReady(PackageReadyParam param) {
         // 兜底：个别实现/系统版本只保证 onPackageReady，或上述安装失败时重试
         if (!param.isFirstPackage() || !TARGET.equals(param.getPackageName())) {
             return;
