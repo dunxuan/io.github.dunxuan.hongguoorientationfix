@@ -3,35 +3,55 @@ package io.github.dunxuan.hongguoorientationfix;
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.util.Log;
-import android.view.OrientationEventListener;
 
-
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam;
+import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
+import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 
 /**
  * 红果要翻转（HONGGUO Flip）—— 修复红果免费短剧（com.phoenix.read）横屏播放
- * 锁定单一横屏方向、无法随设备自动左右翻转的问题。
+ * 锁定单一横屏方向、无法随设备左右翻转的问题。
  *
- * <p>根因（真机 LSPosed + 系统日志实锤）：系统"自动旋转"锁定（USER_ROTATION_LOCKED）时，
- * Android 对 SENSOR_LANDSCAPE / USER_* 等"传感器类"方向模式一律不启用旋转传感器监听，
- * 屏幕方向永远保持进入时的方向 —— 因此原版 App 的 userLandscape 声明与任何改写为
- * SENSOR_LANDSCAPE 的尝试都无法左右翻转。
+ * <h2>根因（真机三组对照实验，2026-12-02，Redmi Note 12 Turbo / Android 15）</h2>
  *
- * <p>修复（零副作用，不修改任何系统设置）：
+ * <p>红果横屏页 {@code ShortSeriesLandActivity} 的 manifest 声明是
+ * {@code android:screenOrientation="userLandscape"}（{@code 11}）。系统
+ * {@code USER_ROTATION_LOCKED}（自动旋转关闭）时，<b>{@code USER_*} 家族
+ * 受旋转锁限制、不启用传感器</b>，所以画面永远停在进入时的那一侧。
+ *
+ * <p>三组实测（均在锁定态、{@code accelerometer_rotation=0}）：
+ *
+ * <table>
+ *   <tr><th>方向值</th><th>能否左右翻</th></tr>
+ *   <tr><td>{@code 11} USER_LANDSCAPE（红果原生）</td><td>❌ 不转</td></tr>
+ *   <tr><td>{@code 6} SENSOR_LANDSCAPE</td><td>✅ 能转</td></tr>
+ *   <tr><td>{@code 0}/{@code 8} 固定方向</td><td>✅ 能转</td></tr>
+ * </table>
+ *
+ * <p>关键：{@code SENSOR_*} 家族<b>不受</b>旋转锁限制。抖音
+ * {@code LandscapeFeedActivity} 正是靠 manifest 的 {@code sensorLandscape(6)}
+ * 在锁定态下正常翻转（实测 {@code mRotation} 1↔3 而开关关闭）。
+ *
+ * <h2>修复</h2>
+ *
+ * <p>只需一件事：<b>把横屏页的方向从 {@code 11} 改成 {@code 6}</b>，
+ * 旋转判定与执行全部交给系统——与抖音同一条路径，因此旋转动画、
+ * 手感完全一致，且没有 App 层注入带来的额外延迟。
+ *
  * <ol>
- *   <li>ShortSeriesLandActivity 生命周期内注册 {@link OrientationEventListener}，
- *       传感器检测到设备顶部朝左/朝右时，直接下发固定方向请求
- *       LANDSCAPE(0) / REVERSE_LANDSCAPE(8) —— 固定方向请求不受旋转锁限制；</li>
- *   <li>横屏页内放行固定横屏请求（由监听器管理），其余位置的 0/8
- *       改写为 SENSOR_LANDSCAPE(6)；</li>
- *   <li>全量调用追踪日志（tag: HongguoFlip），便于诊断。</li>
+ *   <li>{@code onCreate} 主动下发一次 {@code SENSOR_LANDSCAPE(6)}，
+ *       覆盖 manifest 推导出来的 {@code 11}；</li>
+ *   <li>hook {@code Activity.setRequestedOrientation}，横屏页后续任何
+ *       {@code 0}/{@code 8}/{@code 11} 请求一律改写回 {@code 6}，
+ *       防止播放器 SDK 把方向钉死在某一侧；</li>
+ *   <li>非横屏页的固定横屏请求 {@code 0}/{@code 8} 改写为 {@code 6}，
+ *       避免其它页面被锁死在单一方向。</li>
  * </ol>
+ *
+ * <p>零副作用：不注册传感器、不修改任何系统设置、不影响其他 App。
  *
  * <p>诊断：{@code adb logcat -s HongguoFlip}
  */
@@ -39,17 +59,16 @@ public class ModuleMain extends XposedModule {
     static final String TAG = "HongguoFlip";
 
     private static final String TARGET = "com.phoenix.read";
-    private static final String SDK_OPERATOR =
-            "com.ss.android.videoshop.fullscreen.FullScreenOperator";
     private static final String LAND_ACTIVITY =
             "com.dragon.read.component.shortvideo.impl.fullscreen.ShortSeriesLandActivity";
 
-    /** 横屏页方向监听器（弱持有，onDestroy 时注销）。 */
-    private static final Map<Activity, OrientationEventListener> LISTENERS =
-            Collections.synchronizedMap(new WeakHashMap<Activity, OrientationEventListener>());
+    /**
+     * 诊断开关：开启后日志附带调用栈。正式版保持 {@code false}——
+     * 每次方向请求都打栈，日志噪音很大。
+     */
+    private static final boolean DEBUG = false;
 
     private volatile boolean frameworkHooked = false;
-    private volatile boolean sdkHooked = false;
     private volatile boolean landHooked = false;
 
     // ------------------------------------------------------------------
@@ -81,7 +100,6 @@ public class ModuleMain extends XposedModule {
         }
         say("onPackageLoaded pkg=" + param.getPackageName());
         installFrameworkHook();
-        installSdkHooks(param.getDefaultClassLoader());
         installLandHooks(param.getDefaultClassLoader());
     }
 
@@ -91,10 +109,8 @@ public class ModuleMain extends XposedModule {
         if (!param.isFirstPackage() || !TARGET.equals(param.getPackageName())) {
             return;
         }
-        ClassLoader cl = param.getClassLoader();
         installFrameworkHook();
-        installSdkHooks(cl);
-        installLandHooks(cl);
+        installLandHooks(param.getClassLoader());
     }
 
     // ------------------------------------------------------------------
@@ -102,8 +118,18 @@ public class ModuleMain extends XposedModule {
     // ------------------------------------------------------------------
 
     /**
-     * 拦截所有 Activity.setRequestedOrientation：横屏页放行（由监听器管理），
-     * 其余固定横屏（0/8）改写为 SENSOR_LANDSCAPE(6)。
+     * 拦截 {@code Activity.setRequestedOrientation}，把方向归一到
+     * {@code SENSOR_LANDSCAPE(6)}：
+     *
+     * <ul>
+     *   <li>横屏页的 {@code 0}/{@code 8}/{@code 11} → {@code 6}：
+     *       必须保持 sensor，否则被钉死在单一侧就翻不动了；</li>
+     *   <li>非横屏页的固定横屏 {@code 0}/{@code 8} → {@code 6}：
+     *       避免其它页面锁死在某个方向。</li>
+     * </ul>
+     *
+     * <p>{@code 6} 本身在锁定态下可正常旋转（见类注释的三组实测），
+     * 所以归一之后旋转完全由系统接管。
      */
     private synchronized void installFrameworkHook() {
         if (frameworkHooked) {
@@ -118,18 +144,30 @@ public class ModuleMain extends XposedModule {
             hook(target).intercept(chain -> {
                 Object raw = chain.getArg(0);
                 int v = (raw instanceof Integer) ? (Integer) raw : -999;
-                Object thiz = chain.getThisObject();
-                String who = name(thiz);
+                String who = name(chain.getThisObject());
                 boolean isLand = who.endsWith(".fullscreen.ShortSeriesLandActivity");
-                say("setRequestedOrientation(" + v + ") @" + who
-                        + (isLand ? " [pass-through]" : "") + " | " + stack());
-                if (!isLand
-                        && (v == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                || v == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE)) {
-                    say("  >> rewrite -> SENSOR_LANDSCAPE(6)");
+
+                boolean rewrite;
+                if (isLand) {
+                    // 横屏页：任何非 sensor 的横屏请求都拉回 6
+                    rewrite = v == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                            || v == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                            || v == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+                } else {
+                    // 其它页面：固定横屏改 sensor，避免锁死单一侧
+                    rewrite = v == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                            || v == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+                }
+
+                if (rewrite) {
+                    say("setRequestedOrientation(" + v + ") @" + who
+                            + (isLand ? " [land]" : "")
+                            + " -> SENSOR_LANDSCAPE(6)" + withStack());
                     return chain.proceed(new Object[]{
                             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE});
                 }
+                say("setRequestedOrientation(" + v + ") @" + who
+                        + (isLand ? " [land passthrough]" : "") + withStack());
                 return chain.proceed();
             });
             frameworkHooked = true;
@@ -139,59 +177,12 @@ public class ModuleMain extends XposedModule {
         }
     }
 
-    /** SDK 漏斗 requestOrientation：记录 + 改写；getTargetOrientation：记录决策值。 */
-    private synchronized void installSdkHooks(ClassLoader appLoader) {
-        if (sdkHooked || appLoader == null) {
-            return;
-        }
-        try {
-            Class<?> cls = Class.forName(SDK_OPERATOR, false, appLoader);
-
-            Method funnel = cls.getDeclaredMethod("requestOrientation", int.class);
-            try {
-                deoptimize(funnel);
-            } catch (Throwable ignored) {
-            }
-            hook(funnel).intercept(chain -> {
-                Object raw = chain.getArg(0);
-                int v = (raw instanceof Integer) ? (Integer) raw : -999;
-                say("SDK requestOrientation(" + v + ") @" + name(chain.getThisObject()));
-                if (v == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        || v == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-                    say("  >> rewrite -> SENSOR_LANDSCAPE(6)");
-                    return chain.proceed(new Object[]{
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE});
-                }
-                return chain.proceed();
-            });
-            say("sdk hook OK: requestOrientation");
-
-            Method decide = cls.getDeclaredMethod("getTargetOrientation", boolean.class);
-            try {
-                deoptimize(decide);
-            } catch (Throwable ignored) {
-            }
-            hook(decide).intercept(chain -> {
-                Object r = chain.proceed();
-                say("SDK getTargetOrientation(enter=" + chain.getArg(0) + ") => " + r);
-                return r;
-            });
-            say("sdk hook OK: getTargetOrientation");
-            sdkHooked = true;
-        } catch (Throwable t) {
-            say("sdk hook FAIL: " + t);
-        }
-    }
-
     /**
-     * 横屏页核心修复：生命周期挂钩。
-     * <ul>
-     *   <li>onCreate：强制初始 SENSOR_LANDSCAPE + 注册方向监听器；</li>
-     *   <li>onStart：确保监听器在位；</li>
-     *   <li>onDestroy：注销监听器。</li>
-     * </ul>
-     * 监听器在传感器报告"顶部朝左/朝右"时下发固定方向请求（不受旋转锁限制），
-     * 从而在系统自动旋转关闭的情况下也能左右翻转。
+     * 横屏页 onCreate：主动下发一次 {@code 6}。
+     *
+     * <p>manifest 的 {@code userLandscape(11)} 是系统在创建 Activity 时直接
+     * 套用的，<b>不经过</b> {@code setRequestedOrientation}，所以上面的 hook
+     * 拦不到它——必须在 onCreate 里显式覆盖一次，否则方向停在 11、锁定态下不转。
      */
     private synchronized void installLandHooks(ClassLoader appLoader) {
         if (landHooked || appLoader == null) {
@@ -206,114 +197,24 @@ public class ModuleMain extends XposedModule {
                 Object a = chain.getThisObject();
                 if (a instanceof Activity) {
                     Activity act = (Activity) a;
-                    say("land onCreate -> SENSOR_LANDSCAPE(6) + attach listener @ "
-                            + act.getClass().getSimpleName());
                     try {
+                        int before = act.getRequestedOrientation();
                         act.setRequestedOrientation(
                                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        say("land onCreate: " + before
+                                + " -> SENSOR_LANDSCAPE(6) @ "
+                                + act.getClass().getSimpleName());
                     } catch (Throwable t) {
-                        say("land set(6) FAIL: " + t);
+                        say("land onCreate set(6) FAIL: " + t);
                     }
-                    attachListener(act);
                 }
                 return r;
             });
             say("land hook OK: onCreate");
 
-            Method onStart = land.getDeclaredMethod("onStart");
-            hook(onStart).intercept(chain -> {
-                Object r = chain.proceed();
-                Object a = chain.getThisObject();
-                if (a instanceof Activity) {
-                    attachListener((Activity) a);
-                }
-                return r;
-            });
-            say("land hook OK: onStart");
-
-            Method onDestroy = land.getDeclaredMethod("onDestroy");
-            hook(onDestroy).intercept(chain -> {
-                Object a = chain.getThisObject();
-                if (a instanceof Activity) {
-                    detachListener((Activity) a);
-                }
-                return chain.proceed();
-            });
-            say("land hook OK: onDestroy");
-
             landHooked = true;
         } catch (Throwable t) {
             say("land hook FAIL: " + t);
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 方向监听器（与系统旋转锁无关的自持传感器监听）
-    // ------------------------------------------------------------------
-
-    /**
-     * 为横屏页注册方向监听：顶部朝左（270±45）→ LANDSCAPE(0)，
-     * 顶部朝右（90±45）→ REVERSE_LANDSCAPE(8)；竖屏区间不动作。
-     */
-    private void attachListener(final Activity act) {
-        if (LISTENERS.containsKey(act)) {
-            return;
-        }
-        try {
-            final WeakReference<Activity> ref = new WeakReference<>(act);
-            OrientationEventListener listener = new OrientationEventListener(act) {
-                @Override
-                public void onOrientationChanged(int angle) {
-                    if (angle == ORIENTATION_UNKNOWN) {
-                        return;
-                    }
-                    Activity a = ref.get();
-                    if (a == null) {
-                        return;
-                    }
-                    try {
-                        // 角度 = 设备顶部相对自然方向的顺时针角度：
-                        //   90±45：顶部朝右 = 向右横屏 = ROTATION_270 = REVERSE_LANDSCAPE(8)
-                        //  270±45：顶部朝左 = 向左横屏 = ROTATION_90  = LANDSCAPE(0)
-                        int cur = a.getRequestedOrientation();
-                        if (angle >= 45 && angle <= 135) {
-                            if (cur != ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-                                say("listener: device top-right -> REVERSE_LANDSCAPE(8) cur=" + cur);
-                                a.setRequestedOrientation(
-                                        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE);
-                            }
-                        } else if (angle >= 225 && angle <= 315) {
-                            if (cur != ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
-                                say("listener: device top-left -> LANDSCAPE(0) cur=" + cur);
-                                a.setRequestedOrientation(
-                                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-                            }
-                        }
-                    } catch (Throwable t) {
-                        say("listener err: " + t);
-                    }
-                }
-            };
-            if (listener.canDetectOrientation()) {
-                listener.enable();
-                LISTENERS.put(act, listener);
-                say("listener attached @" + act.getClass().getSimpleName());
-            } else {
-                say("listener FAIL: no orientation sensor");
-            }
-        } catch (Throwable t) {
-            say("listener attach FAIL: " + t);
-        }
-    }
-
-    private void detachListener(Activity act) {
-        OrientationEventListener l = LISTENERS.remove(act);
-        if (l != null) {
-            try {
-                l.disable();
-            } catch (Throwable ignored) {
-            }
-            say("listener detached @" + act.getClass().getSimpleName());
         }
     }
 
@@ -325,25 +226,47 @@ public class ModuleMain extends XposedModule {
         return o == null ? "null" : o.getClass().getName();
     }
 
-    /** 取调用栈前5帧（跳过本模块与 libxposed 框架帧）。 */
+    /** {@code DEBUG} 关闭时返回空串，日志保持单行干净；开启时返回 {@code " | <栈>"}。 */
+    private static String withStack() {
+        if (!DEBUG) {
+            return "";
+        }
+        String s = stack();
+        return s.isEmpty() ? "" : " | " + s;
+    }
+
+    /**
+     * 取调用栈（跳过本模块与 libxposed 框架帧）。
+     *
+     * <p>两处坑：
+     * <ul>
+     *   <li>深度只给 5 帧会正好停在 {@code AbsActivity.finish}，抓不到真正的调用者；</li>
+     *   <li>本模块经 R8 混淆后包名被剥掉（类变成 {@code a}/{@code l2}/{@code n}），
+     *       按包名前缀跳过失效，hook 框架帧 {@code intercept}/{@code proceed}
+     *       会白白吃掉预算 —— 所以按方法名跳过。</li>
+     * </ul>
+     */
     private static String stack() {
         try {
             StackTraceElement[] st = new Throwable().getStackTrace();
             StringBuilder sb = new StringBuilder();
             int n = 0;
-            for (int i = 1; i < st.length && n < 5; i++) {
+            for (int i = 1; i < st.length && n < 25; i++) {
                 String cn = st[i].getClassName();
+                String mn = st[i].getMethodName();
                 if (cn.startsWith("io.github.libxposed")
-                        || cn.startsWith("io.github.dunxuan.hongguoorientationfix")) {
+                        || cn.startsWith("io.github.dunxuan.hongguoorientationfix")
+                        || "intercept".equals(mn)
+                        || "proceed".equals(mn)) {
                     continue;
                 }
                 int dot = cn.lastIndexOf('.');
                 String shortn = dot >= 0 ? cn.substring(dot + 1) : cn;
-                sb.append(shortn).append('.').append(st[i].getMethodName())
+                sb.append(shortn).append('.').append(mn)
                         .append(':').append(st[i].getLineNumber()).append(" <- ");
                 n++;
             }
-            return sb.length() == 0 ? "(no frames)" : sb.toString();
+            return sb.length() == 0 ? "" : sb.toString();
         } catch (Throwable t) {
             return "(stack err " + t + ")";
         }
