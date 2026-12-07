@@ -5,3 +5,8 @@
 /captures
 /local.properties
 build
+
+# 发布签名密钥：不进公开仓库，随工作区备份。
+# 缺失时 build.gradle.kts 会回退到 AGP 默认 debug 配置（签名会变，仅用于本地验证）。
+# 证书指纹（SHA-256）：4e35212b3b5f85b87c56c520199b7776f753efce75ff248a14280d4559990263
+/keystore
